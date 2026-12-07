@@ -15,10 +15,10 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QAction, QKeySequence, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QMessageBox,
+    QApplication, QButtonGroup, QDialog, QKeySequenceEdit, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QMessageBox,
     QPushButton, QRadioButton, QScrollArea, QSizeGrip, QSizePolicy, QFrame, QSystemTrayIcon, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -28,8 +28,40 @@ from .i18n import t
 APP_ID = "screenai"
 OVERLAY_TITLE = "Screen AI — ответ"  # не переводим: по нему матчатся правила окон Hyprland
 SOCKET_NAME = "screenai-pc"
-HOTKEY = "<ctrl>+<alt>+a"
-HOTKEY_LABEL = "Ctrl+Alt+A"
+HOTKEY = "<ctrl>+<alt>+a"  # по умолчанию; своя — в настройках (cfg["hotkey"], формат pynput)
+
+_MODS = {"Ctrl": "<ctrl>", "Alt": "<alt>", "Shift": "<shift>", "Meta": "<cmd>"}
+_KEYS = {"Space": "<space>", "Tab": "<tab>", "Ins": "<insert>", "Del": "<delete>", "Home": "<home>",
+         "End": "<end>", "PgUp": "<page_up>", "PgDown": "<page_down>", "Print": "<print_screen>",
+         "Pause": "<pause>", "Left": "<left>", "Right": "<right>", "Up": "<up>", "Down": "<down>"}
+
+
+def qt_to_pynput(text: str) -> str | None:
+    """«Ctrl+Shift+F2» (QKeySequence, PortableText) → «<ctrl>+<shift>+<f2>». None — нельзя (нет модификатора)."""
+    if not text:
+        return None
+    parts = text.split("+")
+    key = parts.pop() or "+"
+    mods = [_MODS[m] for m in parts if m in _MODS]
+    if not mods or len(mods) != len(parts):
+        return None
+    if len(key) == 1:
+        k = key.lower()
+    elif key in _KEYS:
+        k = _KEYS[key]
+    elif key[0] == "F" and key[1:].isdigit():
+        k = f"<{key.lower()}>"
+    else:
+        return None
+    return "+".join(mods + [k])
+
+
+def hotkey_label(hk: str) -> str:
+    rev = {v: k for k, v in {**_MODS, **_KEYS}.items()}
+    out = []
+    for p in hk.split("+"):
+        out.append(rev.get(p) or (p.strip("<>").upper() if p.startswith("<") else p.upper()))
+    return "+".join(out)
 PRIVACY_URL = "https://kovalovkirill03-coder.github.io/screenai/privacy.html"
 RELANG = 2  # код выхода окна настроек: сменили язык — открыть заново
 
@@ -37,7 +69,7 @@ DEFAULTS = {
     "provider": "gemini",
     "gemini_key": "", "gemini_model": "gemini-3.8-flash",
     "claude_key": "", "claude_model": "claude-opus-5-5",
-    "language": "", "extra": "", "ui_lang": "en",
+    "language": "", "extra": "", "ui_lang": "en", "hotkey": HOTKEY,
     "alpha": 0.85, "text_size": 13, "w": 520, "h": 360,
     "dx": None, "dy": None,  # смещение окна ответа от левого верхнего угла монитора (None — правый верхний угол)
     "disclosure_accepted": False,
@@ -333,6 +365,7 @@ QLabel a { color: #7fd1ff; }
 QLineEdit { background: #1c2230; color: #ffffff; border: 1px solid #2c3446; border-radius: 10px;
             padding: 9px 12px; font-size: 11pt; selection-background-color: #3d6cf0; }
 QLineEdit:focus { border: 1px solid #7fd1ff; }
+QKeySequenceEdit QLineEdit { text-align: center; }
 QRadioButton { color: #e6e8ee; font-size: 11pt; spacing: 8px; padding: 4px 14px 4px 0; }
 QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px; border: 2px solid #7f8aa3; }
 QRadioButton::indicator:checked { border: 2px solid #7fd1ff; background: qradialgradient(cx:.5, cy:.5, radius:.5,
@@ -397,7 +430,7 @@ class SettingsDialog(QDialog):
             lrow.addWidget(rb)
         lay.addLayout(lrow)
 
-        how = t("how_hotkey", hk=HOTKEY_LABEL) if not IS_WAYLAND else t("how_wayland")
+        how = t("how_hotkey", hk=hotkey_label(cfg.get("hotkey") or HOTKEY)) if not IS_WAYLAND else t("how_wayland")
         info = QLabel(how)
         info.setObjectName("desc")
         info.setWordWrap(True)
@@ -452,6 +485,28 @@ class SettingsDialog(QDialog):
         cl.addWidget(self.cl_model)
         self.cl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.cl)
+
+        self.hk_edit = None
+        if not IS_WAYLAND:  # на Wayland клавишу назначает композитор
+            lay.addWidget(label(t("hotkey")))
+            hrow = QHBoxLayout()
+            hrow.setSpacing(8)
+            self.hk_edit = QKeySequenceEdit(QKeySequence(hotkey_label(cfg.get("hotkey") or HOTKEY)))
+            self.hk_edit.setMaximumSequenceLength(1)
+            self.hk_edit.setMinimumHeight(40)
+            self.hk_edit.setToolTip(t("hotkey_hint"))
+            hrow.addWidget(self.hk_edit, 1)
+            reset = QPushButton("↺")
+            reset.setToolTip(hotkey_label(HOTKEY))
+            reset.setMinimumHeight(40)
+            reset.clicked.connect(lambda: self.hk_edit.setKeySequence(QKeySequence(hotkey_label(HOTKEY))))
+            hrow.addWidget(reset)
+            lay.addLayout(hrow)
+            self.hk_err = QLabel(t("hotkey_bad"))
+            self.hk_err.setObjectName("lbl")
+            self.hk_err.setStyleSheet("color: #ff8a80;")
+            self.hk_err.hide()
+            lay.addWidget(self.hk_err)
 
         lay.addWidget(label(t("answer_lang")))
         self.lang = field(cfg["language"], t("answer_lang_hint"))
@@ -517,6 +572,13 @@ class SettingsDialog(QDialog):
         self.done(RELANG)
 
     def accept(self):
+        if self.hk_edit is not None:
+            hk = qt_to_pynput(self.hk_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText))
+            if not hk:
+                self.hk_err.show()
+                self._fit()
+                return
+            self.cfg["hotkey"] = hk
         self._store()
         save_config(self.cfg)
         super().accept()
@@ -585,7 +647,9 @@ class App:
             return  # на Wayland глобальные клавиши задаёт композитор: screenai --scan
         try:
             from pynput import keyboard
-            self._hk = keyboard.GlobalHotKeys({HOTKEY: self.bridge.hotkey.emit})
+            if getattr(self, "_hk", None):
+                self._hk.stop()
+            self._hk = keyboard.GlobalHotKeys({self.cfg.get("hotkey") or HOTKEY: self.bridge.hotkey.emit})
             self._hk.daemon = True
             self._hk.start()
         except Exception as e:  # noqa: BLE001
@@ -606,6 +670,8 @@ class App:
         while True:
             r = SettingsDialog(self.cfg).exec()
             if r != RELANG:
+                if r == QDialog.DialogCode.Accepted:
+                    self._start_hotkey()
                 return r == QDialog.DialogCode.Accepted
             self.overlay.retranslate()
             for act, key in getattr(self, "_acts", []):

@@ -7,6 +7,7 @@ lang = "en"
 
 S: dict[str, dict[str, str]] = {
     "en": {
+        "hotkey": "Hotkey", "hotkey_hint": "Click and press a combination with Ctrl/Alt/Shift/Win", "hotkey_bad": "Use a combination with Ctrl, Alt, Shift or Win plus a letter, digit or F-key",
         "settings_title": "Screen AI — settings",
         "overlay_title": "Screen AI — answer",
         "ui_lang": "App language",
@@ -71,6 +72,7 @@ S: dict[str, dict[str, str]] = {
         "empty": "Empty reply from the model.",
     },
     "uk": {
+        "hotkey": "Гаряча клавіша", "hotkey_hint": "Клацніть і натисніть комбінацію з Ctrl/Alt/Shift/Win", "hotkey_bad": "Потрібна комбінація з Ctrl, Alt, Shift або Win плюс літера, цифра чи F-клавіша",
         "settings_title": "Screen AI — налаштування",
         "overlay_title": "Screen AI — відповідь",
         "ui_lang": "Мова застосунку",
@@ -135,6 +137,7 @@ S: dict[str, dict[str, str]] = {
         "empty": "Порожня відповідь від моделі.",
     },
     "ru": {
+        "hotkey": "Горячая клавиша", "hotkey_hint": "Нажмите и введите комбинацию с Ctrl/Alt/Shift/Win", "hotkey_bad": "Нужна комбинация с Ctrl, Alt, Shift или Win плюс буква, цифра или F-клавиша",
         "settings_title": "Screen AI — настройки",
         "overlay_title": "Screen AI — ответ",
         "ui_lang": "Язык приложения",
