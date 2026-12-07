@@ -1,0 +1,18 @@
+[project]
+name = "screenai-pc"
+version = "1.0.0"
+description = "Screen AI for PC: hotkey -> screenshot -> Gemini/Claude answers in an overlay"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.7",
+    "anthropic>=0.60",
+    "mss>=9.0",
+    "pynput>=1.7",
+]
+
+[project.scripts]
+screenai = "screenai_pc.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

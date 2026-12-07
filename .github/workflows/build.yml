@@ -1,0 +1,30 @@
+name: build
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: ScreenAI-Windows.exe
+          - os: ubuntu-22.04
+            name: ScreenAI-Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install . pyinstaller
+      - run: pyinstaller --onefile --windowed --name ScreenAI --collect-submodules pynput run.py
+      - name: rename (win)
+        if: runner.os == 'Windows'
+        run: move dist\ScreenAI.exe dist\${{ matrix.name }}
+        shell: cmd
+      - name: rename (linux)
+        if: runner.os == 'Linux'
+        run: mv dist/ScreenAI dist/${{ matrix.name }} && chmod +x dist/${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "dist/${{ matrix.name }}" }
