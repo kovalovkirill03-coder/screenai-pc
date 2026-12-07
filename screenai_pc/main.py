@@ -69,7 +69,7 @@ DEFAULTS = {
     "provider": "gemini",
     "gemini_key": "", "gemini_model": "gemini-3.8-flash",
     "claude_key": "", "claude_model": "claude-opus-5-5",
-    "language": "", "extra": "", "ui_lang": "en", "hotkey": HOTKEY,
+    "language": "", "extra": "", "ui_lang": "en", "hotkey": "", "hotkey_hypr": "",
     "alpha": 0.85, "text_size": 13, "w": 520, "h": 360,
     "dx": None, "dy": None,  # смещение окна ответа от левого верхнего угла монитора (None — правый верхний угол)
     "disclosure_accepted": False,
@@ -77,6 +77,48 @@ DEFAULTS = {
 
 IS_WAYLAND = sys.platform.startswith("linux") and (
     os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
+# Hyprland: глобальную клавишу назначаем на лету через `hyprctl eval` (без перезагрузки конфига)
+IS_HYPR = IS_WAYLAND and bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")) and bool(shutil.which("hyprctl"))
+CAN_HOTKEY = not IS_WAYLAND or IS_HYPR
+HK_KEY = "hotkey_hypr" if IS_HYPR else "hotkey"
+HK_DEFAULT = "<cmd>+a" if IS_HYPR else HOTKEY
+HYPR_CONFIG_BIND = "SUPER + A"  # бинд из keybinds.lua, который заменяем
+
+
+def cur_hotkey(cfg: dict) -> str:
+    return cfg.get(HK_KEY) or HK_DEFAULT
+
+
+_HYPR_MODS = {"<ctrl>": "CTRL", "<alt>": "ALT", "<shift>": "SHIFT", "<cmd>": "SUPER"}
+_HYPR_KEYS = {"<space>": "space", "<tab>": "Tab", "<insert>": "Insert", "<delete>": "Delete", "<home>": "Home",
+              "<end>": "End", "<page_up>": "Prior", "<page_down>": "Next", "<print_screen>": "Print",
+              "<pause>": "Pause", "<left>": "Left", "<right>": "Right", "<up>": "Up", "<down>": "Down"}
+
+
+def hypr_combo(hk: str) -> str:
+    """«<ctrl>+<alt>+a» → «CTRL + ALT + A» (формат hl.bind)."""
+    *mods, key = hk.split("+") if not hk.endswith("++") else hk[:-2].split("+") + ["+"]
+    k = _HYPR_KEYS.get(key) or (key.strip("<>").upper() if key.startswith("<") else key.upper())
+    return " + ".join([_HYPR_MODS[m] for m in mods] + [k])
+
+
+def _scan_cmd() -> str:
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+    else:
+        exe = shutil.which("screenai") or f"{sys.executable} -m screenai_pc"
+    return f"{exe} --scan"
+
+
+def hypr_bind(new: str, old: str | None = None) -> bool:
+    """Снимаем старый бинд (и бинд из конфига) и вешаем новый."""
+    def ev(code: str) -> bool:
+        r = subprocess.run(["hyprctl", "eval", code], capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() == "ok"
+    combo = hypr_combo(new)
+    for c in {HYPR_CONFIG_BIND, combo, hypr_combo(old) if old else combo}:
+        ev(f"hl.unbind({json.dumps(c)})")
+    return ev(f"hl.bind({json.dumps(combo)}, hl.dsp.exec_cmd({json.dumps(_scan_cmd())}))")
 
 
 # ───── Настройки (JSON в папке пользователя, доступ только владельцу) ─────
@@ -430,7 +472,7 @@ class SettingsDialog(QDialog):
             lrow.addWidget(rb)
         lay.addLayout(lrow)
 
-        how = t("how_hotkey", hk=hotkey_label(cfg.get("hotkey") or HOTKEY)) if not IS_WAYLAND else t("how_wayland")
+        how = t("how_hotkey", hk=hotkey_label(cur_hotkey(cfg)).replace("Meta", "Win" if sys.platform == "win32" else "Super")) if CAN_HOTKEY else t("how_wayland")
         info = QLabel(how)
         info.setObjectName("desc")
         info.setWordWrap(True)
@@ -487,19 +529,19 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.cl)
 
         self.hk_edit = None
-        if not IS_WAYLAND:  # на Wayland клавишу назначает композитор
+        if CAN_HOTKEY:  # на прочих Wayland (GNOME/KDE) клавишу назначают в настройках системы
             lay.addWidget(label(t("hotkey")))
             hrow = QHBoxLayout()
             hrow.setSpacing(8)
-            self.hk_edit = QKeySequenceEdit(QKeySequence(hotkey_label(cfg.get("hotkey") or HOTKEY)))
+            self.hk_edit = QKeySequenceEdit(QKeySequence(hotkey_label(cur_hotkey(cfg))))
             self.hk_edit.setMaximumSequenceLength(1)
             self.hk_edit.setMinimumHeight(40)
             self.hk_edit.setToolTip(t("hotkey_hint"))
             hrow.addWidget(self.hk_edit, 1)
             reset = QPushButton("↺")
-            reset.setToolTip(hotkey_label(HOTKEY))
+            reset.setToolTip(hotkey_label(HK_DEFAULT))
             reset.setMinimumHeight(40)
-            reset.clicked.connect(lambda: self.hk_edit.setKeySequence(QKeySequence(hotkey_label(HOTKEY))))
+            reset.clicked.connect(lambda: self.hk_edit.setKeySequence(QKeySequence(hotkey_label(HK_DEFAULT))))
             hrow.addWidget(reset)
             lay.addLayout(hrow)
             self.hk_err = QLabel(t("hotkey_bad"))
@@ -578,7 +620,8 @@ class SettingsDialog(QDialog):
                 self.hk_err.show()
                 self._fit()
                 return
-            self.cfg["hotkey"] = hk
+            self.old_hotkey = cur_hotkey(self.cfg)
+            self.cfg[HK_KEY] = hk
         self._store()
         save_config(self.cfg)
         super().accept()
@@ -642,14 +685,20 @@ class App:
 
         self._start_hotkey()
 
-    def _start_hotkey(self):
+    def _start_hotkey(self, old: str | None = None):
+        if IS_HYPR:
+            try:
+                hypr_bind(cur_hotkey(self.cfg), old)
+            except Exception as e:  # noqa: BLE001
+                print(f"hyprctl: {e}", file=sys.stderr)
+            return
         if IS_WAYLAND:
-            return  # на Wayland глобальные клавиши задаёт композитор: screenai --scan
+            return  # GNOME/KDE: клавишу задают в настройках системы на команду screenai --scan
         try:
             from pynput import keyboard
             if getattr(self, "_hk", None):
                 self._hk.stop()
-            self._hk = keyboard.GlobalHotKeys({self.cfg.get("hotkey") or HOTKEY: self.bridge.hotkey.emit})
+            self._hk = keyboard.GlobalHotKeys({cur_hotkey(self.cfg): self.bridge.hotkey.emit})
             self._hk.daemon = True
             self._hk.start()
         except Exception as e:  # noqa: BLE001
@@ -668,10 +717,11 @@ class App:
 
     def settings(self) -> bool:
         while True:
-            r = SettingsDialog(self.cfg).exec()
+            dlg = SettingsDialog(self.cfg)
+            r = dlg.exec()
             if r != RELANG:
                 if r == QDialog.DialogCode.Accepted:
-                    self._start_hotkey()
+                    self._start_hotkey(getattr(dlg, "old_hotkey", None))
                 return r == QDialog.DialogCode.Accepted
             self.overlay.retranslate()
             for act, key in getattr(self, "_acts", []):
