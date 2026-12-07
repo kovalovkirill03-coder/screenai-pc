@@ -389,7 +389,7 @@ class SettingsDialog(QDialog):
         lrow.addStretch()
         lgrp = QButtonGroup(self)
         for code, name in i18n.LANGS:
-            rb = QRadioButton(code.upper())
+            rb = QRadioButton({"uk": "UA"}.get(code, code.upper()))
             rb.setToolTip(name)
             rb.setChecked(code == i18n.lang)
             rb.toggled.connect(lambda on, c=code: on and self._relang(c))
