@@ -279,12 +279,13 @@ class Overlay(QWidget):
         a = int(self.cfg["alpha"] * 255)
         ts = self.cfg["text_size"]
         self.box.setStyleSheet(f"""
-            #box {{ background: rgba(22,24,32,{a}); border: 1px solid rgba(255,255,255,40); border-radius: 12px; }}
-            QLabel#title {{ color: #aab4ff; font-weight: bold; }}
+            #box {{ background: rgba(16,20,30,{a}); border: 1px solid rgba(255,255,255,30); border-radius: 16px; }}
+            QLabel#title {{ color: #ffffff; font-weight: bold; font-size: 13pt; }}
             QTextBrowser {{ background: transparent; border: none; color: #f0f0f0; font-size: {ts}pt; }}
-            QLineEdit {{ background: rgba(255,255,255,25); color: #f0f0f0; border: 1px solid rgba(255,255,255,50);
-                         border-radius: 6px; padding: 4px 6px; font-size: {ts}pt; }}
-            QPushButton#hbtn {{ background: rgba(255,255,255,20); color: #e8e8e8; border: none; border-radius: 6px;
+            QLineEdit {{ background: rgba(255,255,255,60); color: #ffffff; border: none;
+                         border-radius: 10px; padding: 6px 10px; font-size: {ts}pt; }}
+            QTextBrowser a {{ color: #7fd1ff; }}
+            QPushButton#hbtn {{ background: transparent; color: rgba(255,255,255,170); border: none; border-radius: 8px; font-size: 13pt;
                                 min-width: 26px; padding: 3px 6px; }}
             QPushButton#hbtn:hover {{ background: rgba(255,255,255,55); }}
         """)
@@ -310,23 +311,68 @@ class Overlay(QWidget):
 
 # ───── Настройки ─────
 
+SETTINGS_QSS = """
+QDialog { background: #10141e; }
+QLabel { color: #e6e8ee; font-size: 10.5pt; }
+QLabel#h1 { color: #ffffff; font-size: 22pt; font-weight: bold; }
+QLabel#lbl { color: #9aa3b5; font-size: 9.5pt; padding-top: 6px; }
+QLabel#desc { color: #c9cfdb; }
+QLabel a { color: #7fd1ff; }
+QLineEdit { background: #1c2230; color: #ffffff; border: 1px solid #2c3446; border-radius: 10px;
+            padding: 9px 12px; font-size: 11pt; selection-background-color: #3d6cf0; }
+QLineEdit:focus { border: 1px solid #7fd1ff; }
+QRadioButton { color: #e6e8ee; font-size: 11pt; spacing: 8px; padding: 4px 14px 4px 0; }
+QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px; border: 2px solid #7f8aa3; }
+QRadioButton::indicator:checked { border: 2px solid #7fd1ff; background: qradialgradient(cx:.5, cy:.5, radius:.5,
+            fx:.5, fy:.5, stop:0 #7fd1ff, stop:.45 #7fd1ff, stop:.55 transparent); }
+QPushButton { background: #232a3a; color: #e6e8ee; border: none; border-radius: 20px;
+              padding: 10px 18px; font-size: 10.5pt; font-weight: 600; }
+QPushButton:hover { background: #2d3549; }
+QPushButton:disabled { color: #7f8aa3; }
+QPushButton#primary { background: #3d6cf0; color: #ffffff; font-size: 12pt; padding: 12px 18px; }
+QPushButton#primary:hover { background: #5280ff; }
+"""
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.cfg = cfg
         self.setWindowTitle("Screen AI — настройки")
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(460)
+        self.setStyleSheet(SETTINGS_QSS)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 18, 24, 18)
+        lay.setSpacing(5)
+
+        def label(t: str) -> QLabel:
+            l = QLabel(t)
+            l.setObjectName("lbl")
+            return l
+
+        def field(value: str, hint: str, pw: bool = False) -> QLineEdit:
+            e = QLineEdit(value)
+            e.setPlaceholderText(hint)
+            e.setMinimumHeight(40)
+            if pw:
+                e.setEchoMode(QLineEdit.EchoMode.Password)
+            return e
+
+        title = QLabel("✦ Screen AI")
+        title.setObjectName("h1")
+        lay.addWidget(title)
 
         how = (f"Нажмите <b>{HOTKEY_LABEL}</b> на любом экране — ИИ ответит на вопросы в окне поверх."
                if not IS_WAYLAND else
                "Повесьте команду <code>screenai --scan</code> на горячую клавишу в настройках системы "
                "(в Hyprland у вас: <b>Super+A</b>). Также можно нажать «Сканировать» в меню иконки в трее.")
         info = QLabel(how)
+        info.setObjectName("desc")
         info.setWordWrap(True)
         lay.addWidget(info)
 
+        lay.addWidget(label("Нейросеть"))
         prov = QHBoxLayout()
         self.r_gem = QRadioButton("Gemini (бесплатно)")
         self.r_cl = QRadioButton("Claude (платно)")
@@ -340,54 +386,61 @@ class SettingsDialog(QDialog):
         lay.addLayout(prov)
 
         self.gem = QWidget()
-        gf = QFormLayout(self.gem)
-        self.gem_key = QLineEdit(cfg["gemini_key"])
-        self.gem_key.setPlaceholderText("AQ.… или AIza…")
-        self.gem_key.setEchoMode(QLineEdit.EchoMode.Password)
-        gf.addRow("Ключ Gemini:", self.gem_key)
-        row = QHBoxLayout()
+        gl = QVBoxLayout(self.gem)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setSpacing(6)
+        gl.addWidget(label("Ключ Gemini"))
+        self.gem_key = field(cfg["gemini_key"], "AQ.… или AIza…", pw=True)
+        gl.addWidget(self.gem_key)
         self.check_btn = QPushButton("Проверить ключ")
         self.check_btn.clicked.connect(self._check)
-        get = QPushButton("Получить ключ (aistudio.google.com)")
+        self.check_btn.setMinimumHeight(40)
+        krow = QHBoxLayout()
+        krow.setSpacing(8)
+        krow.addWidget(self.check_btn)
+        get = QPushButton("Получить ключ")
         get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://aistudio.google.com/apikey")))
-        row.addWidget(self.check_btn)
-        row.addWidget(get)
-        gf.addRow("", row)
-        self.gem_model = QLineEdit(cfg["gemini_model"])
-        gf.addRow("Модель Gemini:", self.gem_model)
+        get.setMinimumHeight(40)
+        krow.addWidget(get)
+        gl.addLayout(krow)
+        gl.addWidget(label("Модель Gemini"))
+        self.gem_model = field(cfg["gemini_model"], DEFAULTS["gemini_model"])
+        gl.addWidget(self.gem_model)
         lay.addWidget(self.gem)
 
         self.cl = QWidget()
-        cf = QFormLayout(self.cl)
-        self.cl_key = QLineEdit(cfg["claude_key"])
-        self.cl_key.setPlaceholderText("sk-ant-…")
-        self.cl_key.setEchoMode(QLineEdit.EchoMode.Password)
-        cf.addRow("Ключ Anthropic:", self.cl_key)
-        self.cl_model = QLineEdit(cfg["claude_model"])
-        cf.addRow("Модель Claude:", self.cl_model)
+        cl = QVBoxLayout(self.cl)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        cl.addWidget(label("Ключ Anthropic"))
+        self.cl_key = field(cfg["claude_key"], "sk-ant-…", pw=True)
+        cl.addWidget(self.cl_key)
+        cl.addWidget(label("Модель Claude"))
+        self.cl_model = field(cfg["claude_model"], DEFAULTS["claude_model"])
+        cl.addWidget(self.cl_model)
         lay.addWidget(self.cl)
 
-        common = QFormLayout()
-        self.lang = QLineEdit(cfg["language"])
-        self.lang.setPlaceholderText("русском / украинском / польском")
-        common.addRow("Язык ответов:", self.lang)
-        self.extra = QLineEdit(cfg["extra"])
-        self.extra.setPlaceholderText("например: объясняй подробнее / только буквы ответов")
-        common.addRow("Доп. указания:", self.extra)
-        lay.addLayout(common)
+        lay.addWidget(label("Язык ответов"))
+        self.lang = field(cfg["language"], "русском / украинском / польском")
+        lay.addWidget(self.lang)
+        lay.addWidget(label("Доп. указания"))
+        self.extra = field(cfg["extra"], "например: объясняй подробнее / только буквы ответов")
+        lay.addWidget(self.extra)
 
-        note = QLabel(f'Ключи хранятся только на этом компьютере. <a href="{PRIVACY_URL}">Политика конфиденциальности</a>')
+        note = QLabel(f'Ключи хранятся только на этом компьютере. <a style="color:#7fd1ff" href="{PRIVACY_URL}">Политика конфиденциальности</a>')
+        note.setObjectName("lbl")
         note.setOpenExternalLinks(True)
         note.setWordWrap(True)
         lay.addWidget(note)
 
-        btns = QHBoxLayout()
-        btns.addStretch()
+        lay.addSpacing(4)
         ok = QPushButton("Сохранить")
+        ok.setObjectName("primary")
         ok.setDefault(True)
+        ok.setMinimumHeight(46)
+        ok.setCursor(Qt.CursorShape.PointingHandCursor)
         ok.clicked.connect(self.accept)
-        btns.addWidget(ok)
-        lay.addLayout(btns)
+        lay.addWidget(ok)
 
         self.r_gem.toggled.connect(self._toggle)
         self._toggle()
