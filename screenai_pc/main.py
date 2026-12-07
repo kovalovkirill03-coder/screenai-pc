@@ -18,24 +18,26 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer, 
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
-    QPushButton, QRadioButton, QSizeGrip, QSystemTrayIcon, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QMessageBox,
+    QPushButton, QRadioButton, QScrollArea, QSizeGrip, QSizePolicy, QFrame, QSystemTrayIcon, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from . import ai
+from . import ai, i18n
+from .i18n import t
 
 APP_ID = "screenai"
-OVERLAY_TITLE = "Screen AI — ответ"
+OVERLAY_TITLE = "Screen AI — ответ"  # не переводим: по нему матчатся правила окон Hyprland
 SOCKET_NAME = "screenai-pc"
 HOTKEY = "<ctrl>+<alt>+a"
 HOTKEY_LABEL = "Ctrl+Alt+A"
-PRIVACY_URL = "https://USERNAME.github.io/ScreenAI/privacy.html"  # TODO: настоящий адрес после публикации
+PRIVACY_URL = "https://kovalovkirill03-coder.github.io/screenai/privacy.html"
+RELANG = 2  # код выхода окна настроек: сменили язык — открыть заново
 
 DEFAULTS = {
     "provider": "gemini",
     "gemini_key": "", "gemini_model": "gemini-3.8-flash",
     "claude_key": "", "claude_model": "claude-opus-5-5",
-    "language": "русском", "extra": "",
+    "language": "", "extra": "", "ui_lang": "en",
     "alpha": 0.85, "text_size": 13, "w": 520, "h": 360,
     "dx": None, "dy": None,  # смещение окна ответа от левого верхнего угла монитора (None — правый верхний угол)
     "disclosure_accepted": False,
@@ -106,7 +108,7 @@ def grab_screen() -> tuple[QImage, int, int, float]:
     scale = 1.0
     if IS_WAYLAND:
         if not shutil.which("grim"):
-            raise RuntimeError("Для Wayland нужен grim (sudo pacman -S grim)")
+            raise RuntimeError(t("need_grim"))
         cmd = ["grim", "-t", "png"]
         mon = next((m for m in (_hypr_json("monitors") or []) if m.get("focused")), None) \
             if shutil.which("hyprctl") else None
@@ -126,7 +128,7 @@ def grab_screen() -> tuple[QImage, int, int, float]:
             img = QImage(shot.bgra, shot.width, shot.height, QImage.Format.Format_ARGB32).copy()
             x0, y0 = mon["left"], mon["top"]
     if img.isNull():
-        raise RuntimeError("Не удалось сделать снимок экрана")
+        raise RuntimeError(t("no_shot"))
     return img, x0, y0, scale
 
 
@@ -181,16 +183,18 @@ class Overlay(QWidget):
         lay.setSpacing(6)
 
         head = QHBoxLayout()
+        self.tips: list[QPushButton] = []
         self.title = QLabel("✦ Screen AI")
         self.title.setObjectName("title")
         head.addWidget(self.title, 1)
         for text, tip, fn in [
-            ("A−", "Мельче", lambda: self._font(-1)), ("A+", "Крупнее", lambda: self._font(1)),
-            ("◐", "Прозрачность", self._cycle_alpha), ("↻", "Сканировать заново", self.rescan.emit),
-            ("✕", "Закрыть (Esc)", self.close_overlay),
+            ("A−", t("tip_smaller"), lambda: self._font(-1)), ("A+", t("tip_bigger"), lambda: self._font(1)),
+            ("◐", t("tip_alpha"), self._cycle_alpha), ("↻", t("tip_rescan"), self.rescan.emit),
+            ("✕", t("tip_close"), self.close_overlay),
         ]:
             b = QPushButton(text)
             b.setToolTip(tip)
+            self.tips.append(b)
             b.setObjectName("hbtn")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(fn)
@@ -203,7 +207,7 @@ class Overlay(QWidget):
 
         foot = QHBoxLayout()
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Уточнить…")
+        self.input.setPlaceholderText(t("follow_up"))
         self.input.returnPressed.connect(self._send)
         send = QPushButton("➤")
         send.setObjectName("hbtn")
@@ -213,6 +217,11 @@ class Overlay(QWidget):
         foot.addWidget(QSizeGrip(self), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
         lay.addLayout(foot)
         self._style()
+
+    def retranslate(self):
+        for b, k in zip(self.tips, ["tip_smaller", "tip_bigger", "tip_alpha", "tip_rescan", "tip_close"]):
+            b.setToolTip(t(k))
+        self.input.setPlaceholderText(t("follow_up"))
 
     # Перетаскивание за заголовок (работает и на Wayland — двигает композитор)
     def mousePressEvent(self, e):
@@ -312,7 +321,10 @@ class Overlay(QWidget):
 # ───── Настройки ─────
 
 SETTINGS_QSS = """
-QDialog { background: #10141e; }
+QDialog, QWidget#body, QScrollArea { background: #10141e; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #2c3446; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 QLabel { color: #e6e8ee; font-size: 10.5pt; }
 QLabel#h1 { color: #ffffff; font-size: 22pt; font-weight: bold; }
 QLabel#lbl { color: #9aa3b5; font-size: 9.5pt; padding-top: 6px; }
@@ -338,11 +350,22 @@ class SettingsDialog(QDialog):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.cfg = cfg
-        self.setWindowTitle("Screen AI — настройки")
+        self.setWindowTitle(t("settings_title"))
         self.setWindowIcon(app_icon())
         self.setMinimumWidth(460)
         self.setStyleSheet(SETTINGS_QSS)
-        lay = QVBoxLayout(self)
+        # содержимое в прокрутке: на невысоких экранах окно не влезает целиком
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body = QWidget()
+        self.body.setObjectName("body")
+        self.scroll.setWidget(self.body)
+        outer.addWidget(self.scroll)
+        lay = QVBoxLayout(self.body)
         lay.setContentsMargins(24, 18, 24, 18)
         lay.setSpacing(5)
 
@@ -361,21 +384,29 @@ class SettingsDialog(QDialog):
 
         title = QLabel("✦ Screen AI")
         title.setObjectName("h1")
-        lay.addWidget(title)
+        lrow = QHBoxLayout()
+        lrow.addWidget(title)
+        lrow.addStretch()
+        lgrp = QButtonGroup(self)
+        for code, name in i18n.LANGS:
+            rb = QRadioButton(code.upper())
+            rb.setToolTip(name)
+            rb.setChecked(code == i18n.lang)
+            rb.toggled.connect(lambda on, c=code: on and self._relang(c))
+            lgrp.addButton(rb)
+            lrow.addWidget(rb)
+        lay.addLayout(lrow)
 
-        how = (f"Нажмите <b>{HOTKEY_LABEL}</b> на любом экране — ИИ ответит на вопросы в окне поверх."
-               if not IS_WAYLAND else
-               "Повесьте команду <code>screenai --scan</code> на горячую клавишу в настройках системы "
-               "(в Hyprland у вас: <b>Super+A</b>). Также можно нажать «Сканировать» в меню иконки в трее.")
+        how = t("how_hotkey", hk=HOTKEY_LABEL) if not IS_WAYLAND else t("how_wayland")
         info = QLabel(how)
         info.setObjectName("desc")
         info.setWordWrap(True)
         lay.addWidget(info)
 
-        lay.addWidget(label("Нейросеть"))
+        lay.addWidget(label(t("provider")))
         prov = QHBoxLayout()
-        self.r_gem = QRadioButton("Gemini (бесплатно)")
-        self.r_cl = QRadioButton("Claude (платно)")
+        self.r_gem = QRadioButton(t("gemini_free"))
+        self.r_cl = QRadioButton(t("claude_paid"))
         grp = QButtonGroup(self)
         grp.addButton(self.r_gem)
         grp.addButton(self.r_cl)
@@ -389,52 +420,54 @@ class SettingsDialog(QDialog):
         gl = QVBoxLayout(self.gem)
         gl.setContentsMargins(0, 0, 0, 0)
         gl.setSpacing(6)
-        gl.addWidget(label("Ключ Gemini"))
-        self.gem_key = field(cfg["gemini_key"], "AQ.… или AIza…", pw=True)
+        gl.addWidget(label(t("gemini_key")))
+        self.gem_key = field(cfg["gemini_key"], t("key_hint"), pw=True)
         gl.addWidget(self.gem_key)
-        self.check_btn = QPushButton("Проверить ключ")
+        self.check_btn = QPushButton(t("check_key"))
         self.check_btn.clicked.connect(self._check)
         self.check_btn.setMinimumHeight(40)
         krow = QHBoxLayout()
         krow.setSpacing(8)
         krow.addWidget(self.check_btn)
-        get = QPushButton("Получить ключ")
+        get = QPushButton(t("get_key"))
         get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://aistudio.google.com/apikey")))
         get.setMinimumHeight(40)
         krow.addWidget(get)
         gl.addLayout(krow)
-        gl.addWidget(label("Модель Gemini"))
+        gl.addWidget(label(t("gemini_model")))
         self.gem_model = field(cfg["gemini_model"], DEFAULTS["gemini_model"])
         gl.addWidget(self.gem_model)
+        self.gem.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.gem)
 
         self.cl = QWidget()
         cl = QVBoxLayout(self.cl)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(6)
-        cl.addWidget(label("Ключ Anthropic"))
+        cl.addWidget(label(t("claude_key")))
         self.cl_key = field(cfg["claude_key"], "sk-ant-…", pw=True)
         cl.addWidget(self.cl_key)
-        cl.addWidget(label("Модель Claude"))
+        cl.addWidget(label(t("claude_model")))
         self.cl_model = field(cfg["claude_model"], DEFAULTS["claude_model"])
         cl.addWidget(self.cl_model)
+        self.cl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lay.addWidget(self.cl)
 
-        lay.addWidget(label("Язык ответов"))
-        self.lang = field(cfg["language"], "русском / украинском / польском")
+        lay.addWidget(label(t("answer_lang")))
+        self.lang = field(cfg["language"], t("answer_lang_hint"))
         lay.addWidget(self.lang)
-        lay.addWidget(label("Доп. указания"))
-        self.extra = field(cfg["extra"], "например: объясняй подробнее / только буквы ответов")
+        lay.addWidget(label(t("extra")))
+        self.extra = field(cfg["extra"], t("extra_hint"))
         lay.addWidget(self.extra)
 
-        note = QLabel(f'Ключи хранятся только на этом компьютере. <a style="color:#7fd1ff" href="{PRIVACY_URL}">Политика конфиденциальности</a>')
+        note = QLabel(f'{t("privacy_note")} <a style="color:#7fd1ff" href="{PRIVACY_URL}">{t("privacy")}</a>')
         note.setObjectName("lbl")
         note.setOpenExternalLinks(True)
         note.setWordWrap(True)
         lay.addWidget(note)
 
         lay.addSpacing(4)
-        ok = QPushButton("Сохранить")
+        ok = QPushButton(t("save"))
         ok.setObjectName("primary")
         ok.setDefault(True)
         ok.setMinimumHeight(46)
@@ -448,29 +481,55 @@ class SettingsDialog(QDialog):
     def _toggle(self):
         self.gem.setVisible(self.r_gem.isChecked())
         self.cl.setVisible(self.r_cl.isChecked())
-        self.adjustSize()
+        self._fit()
+
+    def _fit(self):
+        # размеры полей известны только после применения стиля — пересчитываем раскладку
+        for w in (self.gem, self.cl):
+            w.layout().invalidate()
+            w.updateGeometry()
+        self.body.layout().invalidate()
+        self.body.layout().activate()
+        h = self.body.sizeHint().height()
+        scr = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        self.resize(max(460, self.body.sizeHint().width() + 12), min(h, scr.height() - 60))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._fit)
 
     def _check(self):
         key = ai.clean_key(self.gem_key.text())
         self.gem_key.setText(key)
-        self.check_btn.setText("Проверяю…")
+        self.check_btn.setText(t("checking"))
         self.check_btn.setEnabled(False)
         res = ai.check_gemini_key(key)  # короткий запрос; окно настроек и так модальное
-        self.check_btn.setText("Проверить ключ")
+        self.check_btn.setText(t("check_key"))
         self.check_btn.setEnabled(True)
-        QMessageBox.information(self, "Ключ Gemini", res)
+        QMessageBox.information(self, t("gemini_key"), res)
+
+    def _relang(self, code: str):
+        if code == i18n.lang:
+            return
+        self._store()
+        i18n.lang = self.cfg["ui_lang"] = code
+        save_config(self.cfg)
+        self.done(RELANG)
 
     def accept(self):
+        self._store()
+        save_config(self.cfg)
+        super().accept()
+
+    def _store(self):
         c = self.cfg
         c["provider"] = "claude" if self.r_cl.isChecked() else "gemini"
         c["gemini_key"] = ai.clean_key(self.gem_key.text())
         c["gemini_model"] = self.gem_model.text().strip() or DEFAULTS["gemini_model"]
         c["claude_key"] = ai.clean_key(self.cl_key.text())
         c["claude_model"] = self.cl_model.text().strip() or DEFAULTS["claude_model"]
-        c["language"] = self.lang.text().strip() or "русском"
+        c["language"] = self.lang.text().strip()
         c["extra"] = self.extra.text()
-        save_config(c)
-        super().accept()
 
 
 # ───── Приложение ─────
@@ -485,6 +544,7 @@ class App:
     def __init__(self, qapp: QApplication):
         self.qapp = qapp
         self.cfg = load_config()
+        i18n.lang = self.cfg.get("ui_lang") or "en"
         self.chat: ai.Chat | None = None
         self.busy = False
         self.gen = 0  # номер скана: ответы старых сканов игнорируем
@@ -506,10 +566,12 @@ class App:
             self.tray = QSystemTrayIcon(app_icon())
             self.tray.setToolTip("Screen AI")
             menu = QMenu()
-            for text, fn in [("Сканировать экран", self.scan), ("Настройки", self.settings), ("Выход", qapp.quit)]:
-                act = QAction(text, menu)
+            self._acts = []
+            for key, fn in [("tray_scan", self.scan), ("tray_settings", self.settings), ("tray_quit", qapp.quit)]:
+                act = QAction(t(key), menu)
                 act.triggered.connect(fn)
                 menu.addAction(act)
+                self._acts.append((act, key))
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(
                 lambda r: self.scan() if r == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -541,22 +603,24 @@ class App:
         sock.readyRead.connect(read)
 
     def settings(self) -> bool:
-        return SettingsDialog(self.cfg).exec() == QDialog.DialogCode.Accepted
+        while True:
+            r = SettingsDialog(self.cfg).exec()
+            if r != RELANG:
+                return r == QDialog.DialogCode.Accepted
+            self.overlay.retranslate()
+            for act, key in getattr(self, "_acts", []):
+                act.setText(t(key))
 
     def _disclosure(self) -> bool:
         if self.cfg.get("disclosure_accepted"):
             return True
         provider = "Anthropic Claude" if self.cfg["provider"] == "claude" else "Google Gemini"
         box = QMessageBox()
-        box.setWindowTitle("Доступ к экрану")
+        box.setWindowTitle(t("disc_title"))
         box.setIcon(QMessageBox.Icon.Information)
-        box.setText(
-            "Screen AI делает снимок экрана только когда вы нажимаете горячую клавишу или «Сканировать».\n\n"
-            f"Снимок отправляется в {provider} с вашим API-ключом, чтобы получить ответ. "
-            "Приложение не сохраняет снимки и не передаёт их разработчику или кому-либо ещё.\n\n"
-            "Не сканируйте экраны с паролями, банковскими или другими личными данными.")
-        yes = box.addButton("Согласен", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setText(t("disc_text", provider=provider))
+        yes = box.addButton(t("agree"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(t("cancel"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is not yes:
             return False
@@ -600,15 +664,15 @@ class App:
                 p.end()
             b64 = to_jpeg_b64(img)
         except Exception as e:  # noqa: BLE001
-            self.overlay.show_text("✦ Screen AI", f"❌ Снимок экрана не удался: {e}")
+            self.overlay.show_text("✦ Screen AI", t("shot_failed", e=e))
             return
         self.chat = ai.Chat(b64)
-        self._run(None, "⏳ Смотрю на экран…")
+        self._run(None, t("looking"))
 
     def follow_up(self, q: str):
         if not self.chat or self.busy:
             return
-        self.overlay.show_text("✦ Screen AI", self._history_md() + f"\n\n**Вы:** {q}\n\n⏳ Думаю…")
+        self.overlay.show_text("✦ Screen AI", self._history_md() + f"\n\n**{t('you')}:** {q}\n\n" + t("thinking"))
         self._run(q, None)
 
     def _run(self, question: str | None, placeholder: str | None):
@@ -625,7 +689,7 @@ class App:
         for i, (user, text) in enumerate(self.chat.turns if self.chat else []):
             if user and i == 0:
                 continue  # первый «вопрос» — служебный
-            out.append(f"**Вы:** {text}" if user else text)
+            out.append(f"**{t('you')}:** {text}" if user else text)
         return "\n\n---\n\n".join(out)
 
     def _on_answer(self, gen: int, text: str):

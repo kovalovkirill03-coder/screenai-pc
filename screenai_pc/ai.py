@@ -13,6 +13,9 @@ from dataclasses import dataclass, field
 
 import anthropic
 
+from . import i18n
+from .i18n import t
+
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 # Быстрые lite-модели: отвечают за 1–3 с даже когда большие модели бесплатного тарифа висят.
 GEMINI_FAST = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"]
@@ -20,7 +23,7 @@ MAIN_TIMEOUT = 30      # сколько максимум ждём основну
 GRACE = 4.0            # сколько ещё ждём основную после того, как быстрая уже ответила
 SLOW_PAUSE = 300       # модель, которая зависла или перегружена, пропускаем 5 минут
 _slow_until: dict[str, float] = {}
-FIRST_Q = "Ответь на вопросы с этого экрана."
+FIRST_Q = "Answer the questions on this screen."
 
 
 def clean_key(v: str) -> str:
@@ -29,31 +32,32 @@ def clean_key(v: str) -> str:
 
 
 def preview(k: str) -> str:
-    return f"«{k}» ({len(k)} симв.)" if len(k) < 12 else f"{k[:6]}…{k[-5:]} ({len(k)} симв.)"
+    n = f"{len(k)} {t('chars')}"
+    return f"«{k}» ({n})" if len(k) < 12 else f"{k[:6]}…{k[-5:]} ({n})"
 
 
 def system_prompt(language: str, extra: str) -> str:
-    p = f"""Ты помощник, который смотрит на скриншот экрана компьютера.
-Найди на скриншоте все вопросы, задания, тесты, задачи или примеры и дай на них ответы.
-Формат:
-• Для каждого вопроса: короткая формулировка вопроса (1 строка), затем «Ответ: …».
-• Если есть варианты ответа — укажи букву/номер и текст правильного варианта (несколько — если верных несколько).
-• Для задач — краткое решение (2–5 строк) и итоговый ответ.
-• Без вступлений и лишних слов.
-Интерактивные задания — всегда давай готовый ответ, который можно сразу выполнить:
-• Перетаскивание / сопоставление / «соедини пары»: список пар «элемент → куда/с чем».
-• Расставить по порядку / составить предложение: итоговый порядок через «→» или готовое предложение.
-• Пропуски / «впиши слово»: номер пропуска → слово (точно в нужной форме), затем всё предложение целиком.
-• Выбери на картинке / отметь области / кроссворд / таблица: что именно отметить или вписать, по клеткам/строкам.
-• Верно/неверно, выпадающие списки, ползунки: значение для каждого пункта.
-Если часть задания не видна на экране — ответь на видимую часть и напиши, что нужно прокрутить.
-Вопросом считается всё, на что можно ответить: задания, тесты, а также вопросы в строке поиска браузера, в чатах, документах, заголовках.
-Если на экране один явный вопрос (например «что такое тактика?» в строке поиска) — ответь на него по существу, 2–6 предложений.
-Только если вопросов совсем нет — напиши «Вопросов не найдено» и в 1–2 предложениях, что на экране.
-Пользователь может дописать уточнения — отвечай на них коротко, по тому же скриншоту и прошлым ответам.
-Отвечай на {language} языке."""
+    p = f"""You are an assistant looking at a screenshot of a computer screen.
+Find all questions, tasks, tests, problems or exercises in the screenshot and answer them.
+Format:
+• For each question: a short wording of the question (1 line), then "Answer: …".
+• If there are answer options, give the letter/number and text of the correct option (several if several are correct).
+• For problems: a short solution (2–5 lines) and the final answer.
+• No introductions or filler.
+Interactive tasks — always give a ready answer that can be done right away:
+• Drag and drop / matching / "connect the pairs": a list of pairs "item → where/with what".
+• Put in order / build a sentence: the final order joined with "→" or the finished sentence.
+• Gaps / "fill in the word": gap number → word (in exactly the right form), then the whole sentence.
+• Select on a picture / mark areas / crossword / table: exactly what to mark or fill in, by cell/row.
+• True/false, dropdowns, sliders: the value for each item.
+If part of a task is not visible, answer the visible part and say what needs scrolling.
+Anything that can be answered counts as a question: tasks, tests, and also questions in a browser search bar, chats, documents, headings.
+If there is one clear question on screen (e.g. "what is tactics?" in a search bar), answer it properly in 2–6 sentences.
+Only if there are no questions at all, say "No questions found" and describe the screen in 1–2 sentences.
+The user may add follow-up questions — answer them briefly, based on the same screenshot and previous answers.
+Respond in {i18n.answer_language(language)}."""
     if extra.strip():
-        p += f"\nДополнительно: {extra.strip()}"
+        p += f"\nAdditional instructions: {extra.strip()}"
     return p
 
 
@@ -74,7 +78,7 @@ def ask(cfg: dict, chat: Chat, question: str | None) -> str:
         else:
             res = _gemini(cfg, chat, history)
     except Exception as e:  # noqa: BLE001 — показываем пользователю любую ошибку
-        return f"❌ Ошибка: {type(e).__name__}: {e}"
+        return t("error", e=f"{type(e).__name__}: {e}")
     if not res.startswith(("❌", "⏳", "⚠️")):
         chat.turns += [history[-1], (False, res)]
     return res
@@ -103,23 +107,22 @@ def _gemini_call(model: str, key: str, payload: bytes, timeout: int) -> tuple[bo
         if e.code in (429, 500, 503, 504):
             return True, f"{e.code} {msg}"
         if e.code == 404:
-            return True, "модель не найдена"
+            return True, t("model_not_found")
         if e.code in (400, 401, 403):
-            return False, (f"❌ Ключ Gemini не подходит ({e.code}): {msg}\n\nВставлен ключ: {preview(key)}. "
-                           "Сверьте его с ключом на aistudio.google.com/apikey.")
-        return False, f"❌ Ошибка Gemini {e.code}: {msg}"
+            return False, t("gem_bad_key", code=e.code, msg=msg, key=preview(key))
+        return False, t("gem_error", code=e.code, msg=msg)
     except (urllib.error.URLError, socket.timeout, TimeoutError) as e:
-        return True, f"нет ответа ({type(e).__name__})"
+        return True, t("no_reply", e=type(e).__name__)
 
     block = (data.get("promptFeedback") or {}).get("blockReason")
     if block:
-        return False, f"Gemini отказался отвечать на этот экран ({block})."
+        return False, t("gem_blocked", b=block)
     try:
         parts = data["candidates"][0]["content"]["parts"]
     except (KeyError, IndexError, TypeError):
-        return False, "Пустой ответ от Gemini."
+        return False, t("gem_empty")
     text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-    return False, text or "Пустой ответ от Gemini."
+    return False, text or t("gem_empty")
 
 
 def _gemini(cfg: dict, chat: Chat, history: list[tuple[bool, str]]) -> str:
@@ -127,7 +130,7 @@ def _gemini(cfg: dict, chat: Chat, history: list[tuple[bool, str]]) -> str:
     Берём ответ основной, если она успела; иначе — ответ быстрой. Зависшие модели на время пропускаем."""
     key = cfg["gemini_key"]
     if not key:
-        return "⚠️ Не задан ключ Gemini. Откройте настройки и вставьте ключ с aistudio.google.com/apikey"
+        return t("gem_no_key")
     contents = []
     for i, (user, text) in enumerate(history):
         parts = [{"inline_data": {"mime_type": "image/jpeg", "data": chat.image_b64}}] if i == 0 else []
@@ -184,20 +187,20 @@ def _gemini(cfg: dict, chat: Chat, history: list[tuple[bool, str]]) -> str:
             errors.append(f"{main}: {text}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    return "⏳ Все модели Gemini сейчас перегружены или лимит исчерпан. Попробуйте через минуту (↻).\n" + "\n".join(errors[-2:])
+    return t("gem_busy") + "\n" + "\n".join(errors[-2:])
 
 
 def check_gemini_key(key: str) -> str:
     if not key:
-        return "Ключ пустой"
+        return t("key_empty")
     req = urllib.request.Request(f"{GEMINI_URL}?pageSize=1", headers={"x-goog-api-key": key})
     try:
         with urllib.request.urlopen(req, timeout=20):
-            return f"✓ Ключ рабочий: {preview(key)}"
+            return t("key_ok", key=preview(key))
     except urllib.error.HTTPError as e:
-        return f"✗ Ключ не принят ({e.code}): {_gemini_error(e.read().decode(errors='replace'))}\nВставлено: {preview(key)}"
+        return t("key_bad", code=e.code, msg=_gemini_error(e.read().decode(errors='replace')), key=preview(key))
     except Exception as e:  # noqa: BLE001
-        return f"Нет связи с Google: {e}"
+        return t("no_google", e=e)
 
 
 # ───── Anthropic Claude ─────
@@ -210,7 +213,7 @@ def _claude(cfg: dict, chat: Chat, history: list[tuple[bool, str]]) -> str:
     global _client, _client_key
     key = cfg["claude_key"]
     if not key:
-        return "⚠️ Не задан API-ключ Anthropic. Откройте настройки и вставьте ключ."
+        return t("cl_no_key")
     if _client is None or _client_key != key:
         _client, _client_key = anthropic.Anthropic(api_key=key, timeout=120), key
 
@@ -232,19 +235,19 @@ def _claude(cfg: dict, chat: Chat, history: list[tuple[bool, str]]) -> str:
             fallbacks="default",
         )
     except anthropic.AuthenticationError:
-        return f"❌ Ключ Anthropic не принят. Вставлен: {preview(key)}"
+        return t("cl_bad_key", key=preview(key))
     except anthropic.RateLimitError:
-        return "⏳ Лимит запросов Anthropic. Попробуйте через минуту (↻)."
+        return t("cl_rate")
     except anthropic.APIStatusError as e:
-        return f"❌ Ошибка Anthropic {e.status_code}: {e.message}"
+        return t("cl_error", code=e.status_code, msg=e.message)
     except anthropic.APIConnectionError:
-        return "⏳ Нет связи с Anthropic. Проверьте интернет (↻)."
+        return t("cl_offline")
 
     chat.model = msg.model
     if msg.stop_reason == "refusal":
-        return "Модель отказалась отвечать на этот экран."
+        return t("refused")
     text = "\n".join(b.text for b in msg.content if b.type == "text").strip()
-    return text or "Пустой ответ от модели."
+    return text or t("empty")
 
 
 def to_b64(jpeg: bytes) -> str:
